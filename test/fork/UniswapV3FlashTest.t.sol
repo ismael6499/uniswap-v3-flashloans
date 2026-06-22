@@ -3,6 +3,7 @@ pragma solidity 0.8.26;
 
 import {Test, console2} from "forge-std/Test.sol";
 import {UniswapV3Flash} from "../../src/UniswapV3Flash.sol";
+import {ReentrancyGuard} from "../../src/utils/ReentrancyGuard.sol";
 import {IERC20} from "forge-std/interfaces/IERC20.sol";
 import {IUniswapV3Pool} from "@uniswap/v3-core/contracts/interfaces/IUniswapV3Pool.sol";
 import {IUniswapV3Factory} from "@uniswap/v3-core/contracts/interfaces/IUniswapV3Factory.sol";
@@ -101,6 +102,19 @@ contract UniswapV3FlashTest is Test {
         vm.expectRevert(UniswapV3Flash.UnauthorizedCallback.selector);
         flashContract.uniswapV3FlashCallback(10, 10, fakeData);
     }
+
+    /// @notice Verify ReentrancyGuard triggers a revert on reentrant flash attempts
+    function test_RevertWhen_FlashReentrantCall() public {
+        ReentrantFlashToken reentrantToken = new ReentrantFlashToken();
+        MockPoolForReentrancy mockPool = new MockPoolForReentrancy(address(reentrantToken), address(0), FEE_MEDIUM);
+        MockFactoryForReentrancy mockFactory = new MockFactoryForReentrancy(address(mockPool));
+
+        UniswapV3Flash localFlashContract = new UniswapV3Flash(address(mockFactory));
+        reentrantToken.setTarget(address(localFlashContract));
+
+        vm.expectRevert(ReentrancyGuard.ReentrancyGuard__ReentrantCall.selector);
+        localFlashContract.flash(address(reentrantToken), address(0), FEE_MEDIUM, 100, 0);
+    }
 }
 
 contract FakePool {
@@ -112,5 +126,54 @@ contract FakePool {
         token0 = _token0;
         token1 = _token1;
         fee = _fee;
+    }
+}
+
+contract ReentrantFlashToken {
+    address public target;
+    bool private reentered;
+
+    function setTarget(address _target) external {
+        target = _target;
+    }
+
+    function transfer(address, uint256) external returns (bool) {
+        if (target != address(0) && !reentered) {
+            reentered = true;
+            UniswapV3Flash(target).flash(address(this), address(0), 3000, 100, 0);
+        }
+        return true;
+    }
+
+    function transferFrom(address, address, uint256) external pure returns (bool) { return true; }
+    function balanceOf(address) external pure returns (uint256) { return 1000; }
+    function approve(address, uint256) external pure returns (bool) { return true; }
+}
+
+contract MockPoolForReentrancy {
+    address public token0;
+    address public token1;
+    uint24 public fee;
+
+    constructor(address _token0, address _token1, uint24 _fee) {
+        token0 = _token0;
+        token1 = _token1;
+        fee = _fee;
+    }
+
+    function flash(address _recipient, uint256 /*_amount0*/, uint256 /*_amount1*/, bytes calldata _data) external {
+        UniswapV3Flash(_recipient).uniswapV3FlashCallback(10, 10, _data);
+    }
+}
+
+contract MockFactoryForReentrancy {
+    address private pool;
+
+    constructor(address _pool) {
+        pool = _pool;
+    }
+
+    function getPool(address, address, uint24) external view returns (address) {
+        return pool;
     }
 }
